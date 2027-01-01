@@ -14,6 +14,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.view.accessibility.AccessibilityEvent
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import java.util.Locale
 
@@ -30,6 +31,7 @@ class VoiceClickerService : AccessibilityService() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == ACTION_TOGGLE_VOICE) {
                 isVoiceEnabled = intent.getBooleanExtra(EXTRA_ENABLED, false)
+                showToast(if (isVoiceEnabled) "VOICE: ON" else "VOICE: OFF")
                 if (isVoiceEnabled) {
                     startListening()
                 } else {
@@ -42,6 +44,7 @@ class VoiceClickerService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         registerToggleReceiver()
+        showToast("SERVICE CONNECTED")
     }
 
     private fun registerToggleReceiver() {
@@ -62,7 +65,10 @@ class VoiceClickerService : AccessibilityService() {
 
     private fun startListening() {
         if (!isVoiceEnabled || isListening) return
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) return
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            showToast("NO SPEECH RECOGNIZER")
+            return
+        }
 
         handler.post {
             if (!isVoiceEnabled || isListening) return@post
@@ -80,9 +86,10 @@ class VoiceClickerService : AccessibilityService() {
             try {
                 isListening = true
                 speechRecognizer?.startListening(intent)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 isListening = false
-                scheduleRestart(1200L)
+                showToast("START ERR: ${e.javaClass.simpleName}")
+                scheduleRestart(1500L)
             }
         }
     }
@@ -101,12 +108,13 @@ class VoiceClickerService : AccessibilityService() {
 
                 override fun onError(error: Int) {
                     isListening = false
+                    showToast("ERR: $error")
                     val delay = when (error) {
                         SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
-                        SpeechRecognizer.ERROR_CLIENT -> 1200L
+                        SpeechRecognizer.ERROR_CLIENT -> 1500L
                         SpeechRecognizer.ERROR_NO_MATCH,
-                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 400L
-                        else -> 1000L
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 500L
+                        else -> 1200L
                     }
                     scheduleRestart(delay)
                 }
@@ -119,8 +127,11 @@ class VoiceClickerService : AccessibilityService() {
                         ?.lowercase(Locale.ROOT)
                         .orEmpty()
 
+                    if (matches.isNotBlank()) {
+                        showToast("HEARD: $matches")
+                    }
                     handleVoiceCommand(matches)
-                    scheduleRestart(350L)
+                    scheduleRestart(400L)
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) = Unit
@@ -156,14 +167,17 @@ class VoiceClickerService : AccessibilityService() {
         when {
             containsAny(text, listOf("scroll", "next", "down", "تحت", "اهبط", "هبط", "زيد")) -> {
                 lastActionTime = now
+                showToast("ACT: SCROLL")
                 performScrollDown()
             }
             containsAny(text, listOf("like", "heart", "لايك", "قلب", "اعجاب", "عجبني")) -> {
                 lastActionTime = now
+                showToast("ACT: LIKE")
                 performDoubleTapLike()
             }
             containsAny(text, listOf("back", "exit", "ارجع", "ولي", "رجع")) -> {
                 lastActionTime = now
+                showToast("ACT: BACK")
                 performGlobalAction(GLOBAL_ACTION_BACK)
             }
         }
@@ -211,6 +225,12 @@ class VoiceClickerService : AccessibilityService() {
             .build()
 
         dispatchGesture(gesture, null, null)
+    }
+
+    private fun showToast(msg: String) {
+        handler.post {
+            Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
+        }
     }
 
     override fun onDestroy() {
