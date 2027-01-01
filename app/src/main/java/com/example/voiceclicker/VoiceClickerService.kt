@@ -6,14 +6,23 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Color
 import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import java.util.Locale
@@ -27,11 +36,15 @@ class VoiceClickerService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private var lastActionTime = 0L
 
+    private var windowManager: WindowManager? = null
+    private var badgeView: TextView? = null
+    private var touchDotView: View? = null
+
     private val toggleReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == ACTION_TOGGLE_VOICE) {
                 isVoiceEnabled = intent.getBooleanExtra(EXTRA_ENABLED, false)
-                showToast(if (isVoiceEnabled) "VOICE: ON" else "VOICE: OFF")
+                showOverlayBadge(if (isVoiceEnabled) "VOICE: ON" else "VOICE: OFF")
                 if (isVoiceEnabled) {
                     startListening()
                 } else {
@@ -43,7 +56,9 @@ class VoiceClickerService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         registerToggleReceiver()
+        showOverlayBadge("SERVICE ON")
         showToast("SERVICE CONNECTED")
     }
 
@@ -66,6 +81,7 @@ class VoiceClickerService : AccessibilityService() {
     private fun startListening() {
         if (!isVoiceEnabled || isListening) return
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            showOverlayBadge("NO SPEECH")
             showToast("NO SPEECH RECOGNIZER")
             return
         }
@@ -88,7 +104,9 @@ class VoiceClickerService : AccessibilityService() {
                 speechRecognizer?.startListening(intent)
             } catch (e: Exception) {
                 isListening = false
-                showToast("START ERR: ${e.javaClass.simpleName}")
+                val msg = "START ERR: ${e.javaClass.simpleName}"
+                showOverlayBadge(msg)
+                showToast(msg)
                 scheduleRestart(1500L)
             }
         }
@@ -108,13 +126,15 @@ class VoiceClickerService : AccessibilityService() {
 
                 override fun onError(error: Int) {
                     isListening = false
-                    showToast("ERR: $error")
+                    val msg = "ERR: $error"
+                    showOverlayBadge(msg)
+                    showToast(msg)
                     val delay = when (error) {
                         SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
-                        SpeechRecognizer.ERROR_CLIENT -> 1500L
+                        SpeechRecognizer.ERROR_CLIENT -> 1600L
                         SpeechRecognizer.ERROR_NO_MATCH,
-                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 500L
-                        else -> 1200L
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 600L
+                        else -> 1300L
                     }
                     scheduleRestart(delay)
                 }
@@ -128,10 +148,11 @@ class VoiceClickerService : AccessibilityService() {
                         .orEmpty()
 
                     if (matches.isNotBlank()) {
+                        showOverlayBadge("HEARD: $matches")
                         showToast("HEARD: $matches")
                     }
                     handleVoiceCommand(matches)
-                    scheduleRestart(400L)
+                    scheduleRestart(500L)
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) = Unit
@@ -162,22 +183,22 @@ class VoiceClickerService : AccessibilityService() {
 
     private fun handleVoiceCommand(text: String) {
         val now = System.currentTimeMillis()
-        if (now - lastActionTime < 700) return
+        if (now - lastActionTime < 1400L) return
 
         when {
             containsAny(text, listOf("scroll", "next", "down", "تحت", "اهبط", "هبط", "زيد")) -> {
                 lastActionTime = now
-                showToast("ACT: SCROLL")
-                performScrollDown()
+                showOverlayBadge("CMD: SCROLL")
+                performScrollOneVideo()
             }
             containsAny(text, listOf("like", "heart", "لايك", "قلب", "اعجاب", "عجبني")) -> {
                 lastActionTime = now
-                showToast("ACT: LIKE")
+                showOverlayBadge("CMD: LIKE")
                 performDoubleTapLike()
             }
             containsAny(text, listOf("back", "exit", "ارجع", "ولي", "رجع")) -> {
                 lastActionTime = now
-                showToast("ACT: BACK")
+                showOverlayBadge("CMD: BACK")
                 performGlobalAction(GLOBAL_ACTION_BACK)
             }
         }
@@ -187,11 +208,13 @@ class VoiceClickerService : AccessibilityService() {
         return keywords.any { text.contains(it) }
     }
 
-    private fun performScrollDown() {
+    private fun performScrollOneVideo() {
         val metrics = resources.displayMetrics
         val x = metrics.widthPixels * 0.5f
-        val startY = metrics.heightPixels * 0.78f
-        val endY = metrics.heightPixels * 0.22f
+        val startY = metrics.heightPixels * 0.68f
+        val endY = metrics.heightPixels * 0.38f
+
+        showTouchDot(x, startY)
 
         val path = Path().apply {
             moveTo(x, startY)
@@ -199,16 +222,26 @@ class VoiceClickerService : AccessibilityService() {
         }
 
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 260))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 420))
             .build()
 
-        dispatchGesture(gesture, null, null)
+        dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                handler.postDelayed({ removeTouchDot() }, 250L)
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                removeTouchDot()
+            }
+        }, null)
     }
 
     private fun performDoubleTapLike() {
         val metrics = resources.displayMetrics
         val x = metrics.widthPixels * 0.5f
         val y = metrics.heightPixels * 0.5f
+
+        showTouchDot(x, y)
 
         val tap1 = Path().apply {
             moveTo(x, y)
@@ -221,10 +254,120 @@ class VoiceClickerService : AccessibilityService() {
 
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(tap1, 0, 60))
-            .addStroke(GestureDescription.StrokeDescription(tap2, 140, 60))
+            .addStroke(GestureDescription.StrokeDescription(tap2, 160, 60))
             .build()
 
-        dispatchGesture(gesture, null, null)
+        dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                handler.postDelayed({ removeTouchDot() }, 250L)
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                removeTouchDot()
+            }
+        }, null)
+    }
+
+    private fun overlayLayoutType(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+    }
+
+    private fun showOverlayBadge(text: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            return
+        }
+        val wm = windowManager ?: return
+
+        handler.post {
+            try {
+                if (badgeView == null) {
+                    badgeView = TextView(this).apply {
+                        setTextColor(Color.WHITE)
+                        textSize = 13f
+                        setPadding(28, 12, 28, 12)
+                        background = GradientDrawable().apply {
+                            setColor(Color.parseColor("#CC111111"))
+                            cornerRadius = 32f
+                        }
+                    }
+                    val params = WindowManager.LayoutParams(
+                        WindowManager.LayoutParams.WRAP_CONTENT,
+                        WindowManager.LayoutParams.WRAP_CONTENT,
+                        overlayLayoutType(),
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                        PixelFormat.TRANSLUCENT
+                    ).apply {
+                        gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                        y = 140
+                    }
+                    wm.addView(badgeView, params)
+                }
+                badgeView?.text = text
+                badgeView?.visibility = View.VISIBLE
+                handler.removeCallbacks(hideBadgeRunnable)
+                handler.postDelayed(hideBadgeRunnable, 1600L)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private val hideBadgeRunnable = Runnable {
+        badgeView?.visibility = View.GONE
+    }
+
+    private fun showTouchDot(x: Float, y: Float) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            return
+        }
+        val wm = windowManager ?: return
+        val size = 84
+
+        handler.post {
+            try {
+                removeTouchDot()
+                val dot = View(this).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(Color.parseColor("#99FFFFFF"))
+                        setStroke(5, Color.WHITE)
+                    }
+                }
+                val params = WindowManager.LayoutParams(
+                    size,
+                    size,
+                    overlayLayoutType(),
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    this.x = (x - size / 2f).toInt()
+                    this.y = (y - size / 2f).toInt()
+                }
+                wm.addView(dot, params)
+                touchDotView = dot
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun removeTouchDot() {
+        val wm = windowManager ?: return
+        touchDotView?.let {
+            try {
+                wm.removeView(it)
+            } catch (_: Exception) {
+            }
+        }
+        touchDotView = null
     }
 
     private fun showToast(msg: String) {
@@ -235,6 +378,14 @@ class VoiceClickerService : AccessibilityService() {
 
     override fun onDestroy() {
         stopListening()
+        removeTouchDot()
+        badgeView?.let {
+            try {
+                windowManager?.removeView(it)
+            } catch (_: Exception) {
+            }
+        }
+        badgeView = null
         if (isReceiverRegistered) {
             try {
                 unregisterReceiver(toggleReceiver)
